@@ -1,0 +1,236 @@
+package com.gameturbo.booster
+
+import android.app.*
+import android.content.Context
+import android.content.Intent
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.IBinder
+import android.provider.Settings
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.*
+import androidx.core.app.NotificationCompat
+import java.io.File
+
+class FloatingPanelService : Service() {
+    companion object { var isRunning = false; var instance: FloatingPanelService? = null }
+
+    private lateinit var windowManager: WindowManager
+    private var floatContainer: FrameLayout? = null
+    private var floatWheel: RainbowWheelView? = null
+    private var floatIconImage: ImageView? = null
+    private var floatGtText: TextView? = null
+    private var panelContainer: EdgeChakraPanelLayout? = null
+    private var panelScroll: ScrollView? = null
+    private var panelHeaderTitle: TextView? = null
+    private var liveStatus: TextView? = null
+    private var currentPage = 1
+    private var rainbowEnabled = true
+    private var colorMode = "RAINBOW"
+    private val gold = Color.parseColor("#FFD400")
+    private val green = Color.parseColor("#00E676")
+    private val cyan = Color.parseColor("#00E5FF")
+    private val orange = Color.parseColor("#FF9800")
+    private val gray = Color.parseColor("#AAAAAA")
+    private var btnParams: WindowManager.LayoutParams? = null
+    private var initX = 0; private var initY = 0; private var touchX = 0f; private var touchY = 0f
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this; isRunning = true
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val prefs = getSharedPreferences("gt_prefs", MODE_PRIVATE)
+        rainbowEnabled = prefs.getBoolean("rainbow_on", true)
+        colorMode = prefs.getString("edge_color_mode", "RAINBOW") ?: "RAINBOW"
+        createNotificationChannel(); startForegroundSafe(); addFloatingButtonSafe()
+    }
+    private fun startForegroundSafe() {
+        try {
+            val pi = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val notif = NotificationCompat.Builder(this, "gt_channel")
+                .setContentTitle("Game Turbo v11.0 🌈").setContentText("Edge Chakra + 120FPS + Cooler Sound Ready")
+                .setSmallIcon(android.R.drawable.ic_menu_compass).setContentIntent(pi).setOngoing(true).build()
+            startForeground(101, notif)
+        } catch (_: Exception) {}
+    }
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.createNotificationChannel(NotificationChannel("gt_channel", "Game Turbo Service", NotificationManager.IMPORTANCE_LOW))
+        }
+    }
+    private fun overlayType(): Int = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+
+    private fun addFloatingButtonSafe() {
+        if (!Settings.canDrawOverlays(this)) { Toast.makeText(this, "Overlay Permission ON karein!", Toast.LENGTH_LONG).show(); stopSelf(); return }
+        val container = FrameLayout(this); floatContainer = container
+        val wheel = RainbowWheelView(this); floatWheel = wheel; wheel.setSpinning(rainbowEnabled)
+        container.addView(wheel, FrameLayout.LayoutParams(132, 132))
+        val iconImg = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; visibility = View.GONE }
+        floatIconImage = iconImg; container.addView(iconImg, FrameLayout.LayoutParams(88, 88, Gravity.CENTER))
+        val gtText = TextView(this).apply {
+            text = "GT"; textSize = 15f; setTextColor(Color.BLACK); typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(gold); setStroke(3, Color.BLACK) }
+        }
+        floatGtText = gtText; container.addView(gtText, FrameLayout.LayoutParams(88, 88, Gravity.CENTER))
+        reloadCustomIcon()
+        val params = WindowManager.LayoutParams(132, 132, overlayType(), WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START; x = 16; y = 170 }
+        btnParams = params
+        var moved = false
+        container.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> { initX = params.x; initY = params.y; touchX = event.rawX; touchY = event.rawY; moved = false; true }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (event.rawX - touchX).toInt(); val dy = (event.rawY - touchY).toInt()
+                    if (Math.abs(dx) > 8 || Math.abs(dy) > 8) moved = true
+                    params.x = initX + dx; params.y = initY + dy
+                    try { windowManager.updateViewLayout(container, params) } catch (_: Exception) {}; true
+                }
+                MotionEvent.ACTION_UP -> { if (!moved) togglePanel(); true }
+                else -> true
+            }
+        }
+        try { windowManager.addView(container, params) } catch (_: Exception) { Toast.makeText(this, "MIUI Other Permissions ON karein!", Toast.LENGTH_LONG).show(); stopSelf() }
+    }
+
+    fun reloadCustomIcon() {
+        val file = File(filesDir, "custom_gt_icon.png")
+        val bmp = if (file.exists()) BitmapFactory.decodeFile(file.path) else null
+        if (bmp != null) { floatIconImage?.setImageBitmap(bmp); floatIconImage?.visibility = View.VISIBLE; floatGtText?.visibility = View.GONE }
+        else { floatIconImage?.visibility = View.GONE; floatGtText?.visibility = View.VISIBLE; refreshButtonColors() }
+    }
+    private fun refreshButtonColors() {
+        val anyActive = RealBooster.anyActive()
+        if (floatIconImage?.visibility != View.VISIBLE) {
+            floatGtText?.text = if (anyActive) "✓" else "GT"
+            floatGtText?.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(if (anyActive) green else gold); setStroke(3, Color.BLACK) }
+        }
+        panelContainer?.setChakraRunning(rainbowEnabled); panelContainer?.setColorMode(colorMode)
+    }
+    private fun updateLiveStatus() {
+        val total = RealBooster.getTotalRamMb(this); val avail = RealBooster.getAvailRamMb(this)
+        val usedPct = if (total > 0) (((total - avail) * 100) / total).toInt() else 0
+        val temp = RealBooster.getBatteryTemp(this)
+        val fpsTag = if (RealBooster.is120FpsActive) "120FPS" else "60FPS"
+        liveStatus?.text = "RAM:$usedPct% | ${avail}MB | ${temp}°C | $fpsTag | ON:${RealBooster.activeCount()}/11"
+    }
+    private fun togglePanel() { /* (same as v11.0, included compactly below) */
+        if (panelContainer != null) { closePanel(); return }
+        val dm = resources.displayMetrics; val screenW = dm.widthPixels; val screenH = dm.heightPixels; val scrollHeight = (screenH * 0.50).toInt()
+        val root = EdgeChakraPanelLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply { setColor(Color.parseColor("#F5050505")); setStroke(2, Color.parseColor("#55FFD400")); cornerRadius = 26f }
+            setPadding(22, 22, 22, 22); setColorMode(colorMode); setChakraRunning(rainbowEnabled)
+        }
+        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(6, 4, 6, 8) }
+        panelHeaderTitle = TextView(this).apply { text = "PANEL 1/3 · BOOSTER  ⠿"; textSize = 13f; setTextColor(gold); typeface = Typeface.DEFAULT_BOLD; layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f) }
+        header.addView(panelHeaderTitle)
+        val closeBtn = TextView(this).apply { text = "✖"; textSize = 18f; setTextColor(gold); setPadding(14, 0, 6, 0); setOnClickListener { closePanel() } }
+        header.addView(closeBtn); root.addView(header)
+        val navBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(2, 4, 2, 8) }
+        val prevBtn = TextView(this).apply { text = "◀ PREV"; textSize = 12f; setTextColor(gold); typeface = Typeface.DEFAULT_BOLD; setPadding(14, 8, 14, 8); background = GradientDrawable().apply { setColor(Color.parseColor("#1A1A00")); setStroke(1, gold); cornerRadius = 10f }; setOnClickListener { currentPage = if (currentPage <= 1) 3 else currentPage - 1; renderPanelPage() } }
+        navBar.addView(prevBtn)
+        val hint = TextView(this).apply { text = "⠿ DRAG"; textSize = 11f; setTextColor(gray); gravity = Gravity.CENTER; layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f) }
+        navBar.addView(hint)
+        val nextBtn = TextView(this).apply { text = "NEXT ▶"; textSize = 12f; setTextColor(gold); typeface = Typeface.DEFAULT_BOLD; setPadding(14, 8, 14, 8); background = GradientDrawable().apply { setColor(Color.parseColor("#1A1A00")); setStroke(1, gold); cornerRadius = 10f }; setOnClickListener { currentPage = if (currentPage >= 3) 1 else currentPage + 1; renderPanelPage() } }
+        navBar.addView(nextBtn); root.addView(navBar)
+        liveStatus = TextView(this).apply { textSize = 11f; setTextColor(gray); gravity = Gravity.CENTER; setPadding(0, 0, 0, 8) }
+        root.addView(liveStatus); updateLiveStatus()
+        panelScroll = ScrollView(this).apply { layoutParams = LinearLayout.LayoutParams((screenW * 0.78).toInt().coerceAtMost(620), scrollHeight) }
+        root.addView(panelScroll)
+        val rawX = ((btnParams?.x ?: 16) + 40); val rawY = ((btnParams?.y ?: 170) + 20)
+        val pParams = WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, overlayType(), WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = rawX.coerceIn(10, (screenW - 580).coerceAtLeast(10)); y = rawY.coerceIn(30, (screenH - (scrollHeight + 360)).coerceAtLeast(30))
+        }
+        val drag = View.OnTouchListener { _, ev ->
+            when (ev.action) {
+                MotionEvent.ACTION_DOWN -> { initX = pParams.x; initY = pParams.y; touchX = ev.rawX; touchY = ev.rawY; true }
+                MotionEvent.ACTION_MOVE -> { pParams.x = initX + (ev.rawX - touchX).toInt(); pParams.y = initY + (ev.rawY - touchY).toInt(); try { windowManager.updateViewLayout(root, pParams) } catch (_: Exception) {}; true }
+                else -> true
+            }
+        }
+        header.setOnTouchListener(drag); hint.setOnTouchListener(drag)
+        try { windowManager.addView(root, pParams); panelContainer = root; renderPanelPage() } catch (e: Exception) { Toast.makeText(this, "Panel error: ${e.message}", Toast.LENGTH_SHORT).show() }
+    }
+    private fun renderPanelPage() {
+        val titles = mapOf(1 to "PANEL 1/3 · BOOSTER  ⠿", 2 to "PANEL 2/3 · 120FPS & FF  ⠿", 3 to "PANEL 3/3 · COLOR & ICON  ⠿")
+        panelHeaderTitle?.text = titles[currentPage] ?: "GAME TURBO ⠿"
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        when (currentPage) {
+            1 -> {
+                col.addView(makePanelBtn("⚡ LAG FIX 100%", RealBooster.isLagFixActive, green) { Toast.makeText(this, RealBooster.toggleLagFix(this), Toast.LENGTH_SHORT).show(); renderPanelPage(); updateLiveStatus(); refreshButtonColors() })
+                col.addView(makePanelBtn("❄ COOL MODE (Phone Thanda)", RealBooster.isCoolModeActive, cyan) { Toast.makeText(this, RealBooster.toggleCoolMode(this), Toast.LENGTH_SHORT).show(); renderPanelPage(); updateLiveStatus(); refreshButtonColors() })
+                col.addView(makePanelBtn("🔋 BATTERY SAVER", RealBooster.isBatterySaverActive, green) { Toast.makeText(this, RealBooster.toggleBatterySaver(this), Toast.LENGTH_SHORT).show(); renderPanelPage(); updateLiveStatus(); refreshButtonColors() })
+                col.addView(makePanelBtn("🎮 GAME MODE (DND)", RealBooster.isGameModeActive, green) { Toast.makeText(this, RealBooster.toggleGameMode(this), Toast.LENGTH_SHORT).show(); renderPanelPage(); updateLiveStatus() })
+                col.addView(makePanelBtn("🌙 SCREEN AWAKE (10m)", RealBooster.isScreenAwakeActive, orange) { Toast.makeText(this, RealBooster.toggleScreenAwake(this), Toast.LENGTH_SHORT).show(); renderPanelPage(); updateLiveStatus() })
+                col.addView(makePanelBtn("👆 TOUCH BOOST", RealBooster.isTouchBoostActive, cyan) { Toast.makeText(this, RealBooster.toggleTouchBoost(this), Toast.LENGTH_SHORT).show(); renderPanelPage() })
+                col.addView(makePanelBtn("📳 VIBRATION OFF", RealBooster.isVibrationOffActive, green) { Toast.makeText(this, RealBooster.toggleVibrationOff(this), Toast.LENGTH_SHORT).show(); renderPanelPage() })
+                col.addView(makePanelBtn("☀ BRIGHTNESS BOOST", RealBooster.isBrightnessBoostActive, orange) { Toast.makeText(this, RealBooster.toggleBrightnessBoost(this), Toast.LENGTH_SHORT).show(); renderPanelPage() })
+                col.addView(makePanelBtn("🧹 ULTRA RAM SWEEP", false, gold) { Toast.makeText(this, RealBooster.ultraRamSweep(this), Toast.LENGTH_SHORT).show(); updateLiveStatus() })
+                col.addView(makePanelBtn("↺ RESTORE ALL NORMAL", false, gold) { Toast.makeText(this, RealBooster.restoreNormal(this), Toast.LENGTH_SHORT).show(); renderPanelPage(); updateLiveStatus(); refreshButtonColors() })
+            }
+            2 -> {
+                col.addView(makePanelBtn("🚀 120 FPS BOOST MODE", RealBooster.is120FpsActive, green) { Toast.makeText(this, RealBooster.toggle120Fps(this), Toast.LENGTH_SHORT).show(); renderPanelPage(); updateLiveStatus(); refreshButtonColors() })
+                col.addView(makePanelBtn("🎯 FREE FIRE LAG FIX 100%", RealBooster.isFreeFireFixActive, orange) { Toast.makeText(this, RealBooster.toggleFreeFireFix(this), Toast.LENGTH_SHORT).show(); renderPanelPage(); updateLiveStatus(); refreshButtonColors() })
+                col.addView(makePanelBtn("❄ REAL COOLER SOUND (Fan Audio)", RealBooster.isCoolerSoundActive, cyan) { Toast.makeText(this, RealBooster.toggleCoolerSound(this), Toast.LENGTH_SHORT).show(); renderPanelPage() })
+                col.addView(makePanelBtn("🔥 ONE-TAP FREE FIRE ULTRA BOOST", false, green) {
+                    RealBooster.is120FpsActive = true; RealBooster.isFreeFireFixActive = true; RealBooster.isCoolModeActive = true; RealBooster.isCoolerSoundActive = true
+                    if (!CoolerSoundPlayer.isPlaying) CoolerSoundPlayer.start()
+                    RealBooster.ultraRamSweep(this); RealBooster.applyAllSettings(this)
+                    Toast.makeText(this, "🔥 120FPS + FreeFire LagFix + Cooler Active!", Toast.LENGTH_LONG).show()
+                    renderPanelPage(); updateLiveStatus(); refreshButtonColors()
+                })
+                col.addView(makePanelBtn("↺ RESTORE NORMAL", false, gold) { RealBooster.restoreNormal(this); renderPanelPage(); updateLiveStatus(); refreshButtonColors(); Toast.makeText(this, "↺ Restored", Toast.LENGTH_SHORT).show() })
+            }
+            else -> {
+                col.addView(makePanelBtn("📷 CHANGE GT ICON (Gallery Photo)", false, cyan) { try { val i = Intent(this, IconPickerActivity::class.java); i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); startActivity(i) } catch (_: Exception) { Toast.makeText(this, "Gallery error", Toast.LENGTH_SHORT).show() } })
+                col.addView(makePanelBtn("🔄 RESET DEFAULT GT ICON", false, gold) { val f = File(filesDir, "custom_gt_icon.png"); if (f.exists()) f.delete(); reloadCustomIcon(); Toast.makeText(this, "✅ Default Icon Restored", Toast.LENGTH_SHORT).show() })
+                col.addView(makePanelBtn("🌈 PANEL BORDER CHAKRA ON/OFF", rainbowEnabled, cyan) {
+                    rainbowEnabled = !rainbowEnabled
+                    getSharedPreferences("gt_prefs", MODE_PRIVATE).edit().putBoolean("rainbow_on", rainbowEnabled).apply()
+                    floatWheel?.setSpinning(rainbowEnabled); panelContainer?.setChakraRunning(rainbowEnabled)
+                    Toast.makeText(this, if (rainbowEnabled) "🌈 Edge Chakra ON" else "🌈 Edge Chakra OFF", Toast.LENGTH_SHORT).show(); renderPanelPage()
+                })
+                col.addView(makeSmallLabel("🎨 CHOOSE PANEL EDGE COLOR:"))
+                val r1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                r1.addView(makeColorChip("🌈 RAINBOW", "RAINBOW")); r1.addView(makeColorChip("🔴 RED", "RED")); r1.addView(makeColorChip("🔵 CYAN", "CYAN")); col.addView(r1)
+                val r2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                r2.addView(makeColorChip("🟢 GREEN", "GREEN")); r2.addView(makeColorChip("🟡 GOLD", "GOLD")); r2.addView(makeColorChip("🟣 PURPLE", "PURPLE")); col.addView(r2)
+                col.addView(makePanelBtn("⏹ STOP GT SERVICE", false, Color.RED) { stopSelf() })
+            }
+        }
+        panelScroll?.removeAllViews(); panelScroll?.addView(col)
+    }
+    private fun makeSmallLabel(text: String) = TextView(this).apply { this.text = text; textSize = 11f; setTextColor(gray); setPadding(4, 8, 4, 6) }
+    private fun makeColorChip(label: String, mode: String): TextView {
+        val selected = colorMode == mode
+        return TextView(this).apply {
+            text = label; textSize = 11f; setTextColor(if (selected) Color.BLACK else gold); typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER; setPadding(10, 10, 10, 10)
+            background = GradientDrawable().apply { setColor(if (selected) cyan else Color.parseColor("#1A1A00")); setStroke(2, if (selected) Color.WHITE else gold); cornerRadius = 10f }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 6; bottomMargin = 6 }
+            setOnClickListener {
+                colorMode = mode; getSharedPreferences("gt_prefs", MODE_PRIVATE).edit().putString("edge_color_mode", mode).apply()
+                panelContainer?.setColorMode(mode); Toast.makeText(this@FloatingPanelService, "🎨 Edge Color: $mode", Toast.LENGTH_SHORT).show(); renderPanelPage()
+            }
+        }
+    }
+    private fun makePanelBtn(label: String, active: Boolean, activeColor: Int, action: () -> Unit): TextView {
+        return TextView(this).apply {
+            text = if (active) "$label  ✓ ON" else label; textSize = 13f; setTextColor(if (active) Color.BLACK else gold); typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER; setPadding(14, 13, 14, 13)
+            background = GradientDrawable().apply { setColor(if (active) activeColor else Color.parseColor("#1A1A00")); setStroke(2, if (active) Color.WHITE else gold); cornerRadius = 12f }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 8 }
+            setOnClickListener { action() }
+        }
+    }
+    private fun closePanel() { panelContainer?.let { try { windowManager.removeView(it) } catch (_: Exception) {} }; panelContainer = null }
+    override fun onDestroy() { super.onDestroy(); isRunning = false; instance = null; CoolerSoundPlayer.stop(); closePanel(); floatContainer?.let { try { windowManager.removeView(it) } catch (_: Exception) {} } }
+    override fun onBind(intent: Intent?): IBinder? = null
+}
